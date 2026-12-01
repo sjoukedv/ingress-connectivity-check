@@ -13,12 +13,63 @@
 # The appProtocol of the Service port (kubernetes.io/h2c) makes the gateway
 # talk HTTP/2 to it.
 #
-# Replace the gatewayClassName, the hostname and the TLS secret (cic-tls) with
-# your own.
+# The HTTPS backend port has a self-signed certificate. Standard Gateway API
+# (BackendTLSPolicy) always verifies backend certificates, so the
+# /backend-tls route uses an Envoy Gateway "Backend" with insecureSkipVerify.
+# That requires the Backend API to be enabled in Envoy Gateway:
+#   helm upgrade eg oci://docker.io/envoyproxy/gateway-helm -n envoy-gateway-system \
+#     --reuse-values --set config.envoyGateway.extensionApis.enableBackend=true
+# For other implementations replace it with their equivalent.
+#
+# The GatewayClass "example" and its EnvoyProxy "cic" are included. The Gateway
+# gets its own Envoy deployment and its own LoadBalancer Service (and IP),
+# separate from any existing Gateway. The EnvoyProxy labels that Service so
+# Cilium LB IPAM assigns it an IP and Cilium L2 announcements advertise it.
+# Replace the hostname and the TLS secret (cic-tls) with your own.
 #
 # TCP / UDP cannot share an HTTP port. They use their own listeners with
 # TCPRoute / UDPRoute (Gateway API v1, older releases use v1alpha2; not supported by
 # every implementation). Remove them if you don't need them.
+---
+# Cluster scoped, so it has no namespace.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: example
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    namespace: ingress-connectivity-check
+    name: cic
+---
+# Only sets the Envoy Service, so it doesn't clash with other EnvoyProxy
+# configs (no fixed deployment name or IP).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  namespace: ingress-connectivity-check
+  name: cic
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        # With externalTrafficPolicy Local only nodes with an Envoy pod can
+        # receive traffic, so run more than one.
+        replicas: 2
+      envoyService:
+        type: LoadBalancer
+        # Keep the client source IP (shows up as xff= in the server info line).
+        externalTrafficPolicy: Local
+        labels:
+          # Matches the serviceSelector of the CiliumLoadBalancerIPPool and the
+          # CiliumL2AnnouncementPolicy.
+          io.cilium/l2-ad-enabled: "true"
+        # Optional: pin a free IP from the pool instead of a random one.
+        # annotations:
+        #   lbipam.cilium.io/ips: 192.168.10.102
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -26,7 +77,7 @@ metadata:
   namespace: ingress-connectivity-check
   name: cic
 spec:
-  gatewayClassName: default
+  gatewayClassName: example
   listeners:
     - name: http
       protocol: HTTP
@@ -65,7 +116,7 @@ spec:
     - matches:
         - path: { type: PathPrefix, value: /backend-tls }
       backendRefs:
-        - { name: cic-server, port: 8443 }
+        - { group: gateway.envoyproxy.io, kind: Backend, name: cic-server-tls }
     - matches:
         - path: { type: PathPrefix, value: /grpc.health.v1.Health }
       backendRefs:
@@ -75,21 +126,21 @@ spec:
       backendRefs:
         - { name: cic-server, port: 8080 }
 ---
-# TLS to the HTTPS backend port. The CA is the self-signed server certificate
-# (see README), stored as:
-#   kubectl -n ingress-connectivity-check create configmap cic-server-ca --from-file=ca.crt=tls.crt
-apiVersion: gateway.networking.k8s.io/v1
-kind: BackendTLSPolicy
+# Envoy Gateway specific: TLS to the HTTPS backend port without verifying its
+# self-signed certificate. Type KubernetesService keeps Envoy balancing over
+# the individual pods of the Service.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
 metadata:
   namespace: ingress-connectivity-check
-  name: cic-server
+  name: cic-server-tls
 spec:
-  targetRefs:
-    - { group: "", kind: Service, name: cic-server, sectionName: https }
-  validation:
-    caCertificateRefs:
-      - { group: "", kind: ConfigMap, name: cic-server-ca }
-    hostname: cic-server
+  type: KubernetesService
+  kubernetesService:
+    name: cic-server
+    port: 8443
+  tls:
+    insecureSkipVerify: true
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: TCPRoute

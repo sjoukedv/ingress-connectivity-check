@@ -53,13 +53,21 @@ kubectl apply -k server/
 kubectl -n $NS rollout status deploy/cic-server
 ```
 
-Then expose it with one of the examples in `server/examples/` (Ingress for ingress-nginx, or Gateway API). Adjust hostnames, classes and TLS secrets first. The TLS secret for the ingress/gateway (`cic-tls`) also has to be in the `ingress-connectivity-check` namespace. For Gateway API, also create the CA ConfigMap used by the BackendTLSPolicy:
+Then expose it with one of the examples in `server/examples/` (Ingress for ingress-nginx, or Gateway API). Adjust hostnames, classes and TLS secrets first. The TLS secret for the ingress/gateway (`cic-tls`) also has to be in the `ingress-connectivity-check` namespace:
 
 ```sh
 kubectl -n $NS create secret tls cic-tls --cert=<ingress cert> --key=<ingress key>
-kubectl -n $NS create configmap cic-server-ca --from-file=ca.crt=tls.crt   # Gateway API only
 kubectl apply -f server/examples/gateway-api.yaml   # or ingress-nginx.yaml
 ```
+
+The self-signed certificate of the HTTPS backend port is not verified by the ingress/gateway: ingress-nginx doesn't verify backend certificates by default. Standard Gateway API (BackendTLSPolicy) always verifies, so the Gateway API example uses an Envoy Gateway `Backend` with `insecureSkipVerify` for `/backend-tls`. That needs the Backend API enabled in Envoy Gateway:
+
+```sh
+helm upgrade eg oci://docker.io/envoyproxy/gateway-helm -n envoy-gateway-system \
+  --reuse-values --set config.envoyGateway.extensionApis.enableBackend=true
+```
+
+For other Gateway API implementations replace the `Backend` with their equivalent, or remove the `/backend-tls` rule.
 
 To use another namespace, change `namespace:` in `server/kustomization.yaml` and in the examples.
 
