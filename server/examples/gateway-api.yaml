@@ -108,23 +108,59 @@ spec:
     - { name: cic, sectionName: http }
     - { name: cic, sectionName: https }
   hostnames: [cic.example.com]
+  # Every rule adds the Envoy pod name as response header, so the client also
+  # sees which Envoy pod answered when the request fails at the gateway (e.g. a
+  # 503 during a server rollout). %HOSTNAME% is expanded by Envoy.
   rules:
     - matches:
         - path: { type: PathPrefix, value: /ws }
+      filters:
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set: [{ name: X-Ingress-Pod, value: "%HOSTNAME%" }]
       backendRefs:
         - { name: cic-server, port: 8081 }
     - matches:
         - path: { type: PathPrefix, value: /backend-tls }
+      filters:
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set: [{ name: X-Ingress-Pod, value: "%HOSTNAME%" }]
       backendRefs:
         - { group: gateway.envoyproxy.io, kind: Backend, name: cic-server-tls }
     - matches:
         - path: { type: PathPrefix, value: /grpc.health.v1.Health }
+      filters:
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set: [{ name: X-Ingress-Pod, value: "%HOSTNAME%" }]
       backendRefs:
         - { name: cic-server, port: 50051 }
     - matches:
         - path: { type: PathPrefix, value: / }
+      filters:
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set: [{ name: X-Ingress-Pod, value: "%HOSTNAME%" }]
       backendRefs:
         - { name: cic-server, port: 8080 }
+---
+# Envoy Gateway specific: adds the name of the Envoy pod that handled the
+# request as X-Ingress-Pod request header (%HOSTNAME% is expanded by Envoy).
+# The server reports it as ingress_pod= for HTTP(S), gRPC and WebSocket.
+# Raw TCP / UDP have no headers; there only peer= is available.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  namespace: ingress-connectivity-check
+  name: cic
+spec:
+  targetRefs:
+    - { group: gateway.networking.k8s.io, kind: Gateway, name: cic }
+  headers:
+    earlyRequestHeaders:
+      set:
+        - { name: X-Ingress-Pod, value: "%HOSTNAME%" }
 ---
 # Envoy Gateway specific: TLS to the HTTPS backend port without verifying its
 # self-signed certificate. Type KubernetesService keeps Envoy balancing over
