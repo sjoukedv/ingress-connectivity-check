@@ -26,7 +26,7 @@ metadata:
   namespace: ingress-connectivity-check
   name: cic
 spec:
-  gatewayClassName: example
+  gatewayClassName: default
   listeners:
     - name: http
       protocol: HTTP
