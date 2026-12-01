@@ -1,0 +1,116 @@
+# Example Gateway API resources. Everything HTTP based runs on one hostname on
+# ports 80 and 443 and is routed by path in a single HTTPRoute:
+#
+#   http(s)://cic.example.com/                -> http  (8080)
+#   https://cic.example.com/backend-tls       -> https (8443, re-encrypted)
+#   grpcs://cic.example.com:443               -> grpc  (50051, path /grpc.health.v1.Health/...)
+#   ws(s)://cic.example.com/ws                -> ws    (8081)
+#
+# Client: ingress-connectivity-check -host cic.example.com
+#
+# gRPC is routed by the HTTPRoute as well, because a GRPCRoute and an HTTPRoute
+# for the same hostname on one listener is not portable across implementations.
+# The appProtocol of the Service port (kubernetes.io/h2c) makes the gateway
+# talk HTTP/2 to it.
+#
+# Replace the gatewayClassName, the hostname and the TLS secret (cic-tls) with
+# your own.
+#
+# TCP / UDP cannot share an HTTP port. They use their own listeners with
+# TCPRoute / UDPRoute (Gateway API v1, older releases use v1alpha2; not supported by
+# every implementation). Remove them if you don't need them.
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  namespace: ingress-connectivity-check
+  name: cic
+spec:
+  gatewayClassName: example
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: cic.example.com
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: cic.example.com
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: cic-tls
+    - name: tcp
+      protocol: TCP
+      port: 9000
+    - name: udp
+      protocol: UDP
+      port: 9001
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  namespace: ingress-connectivity-check
+  name: cic
+spec:
+  parentRefs:
+    - { name: cic, sectionName: http }
+    - { name: cic, sectionName: https }
+  hostnames: [cic.example.com]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /ws }
+      backendRefs:
+        - { name: cic-server, port: 8081 }
+    - matches:
+        - path: { type: PathPrefix, value: /backend-tls }
+      backendRefs:
+        - { name: cic-server, port: 8443 }
+    - matches:
+        - path: { type: PathPrefix, value: /grpc.health.v1.Health }
+      backendRefs:
+        - { name: cic-server, port: 50051 }
+    - matches:
+        - path: { type: PathPrefix, value: / }
+      backendRefs:
+        - { name: cic-server, port: 8080 }
+---
+# TLS to the HTTPS backend port. The CA is the self-signed server certificate
+# (see README), stored as:
+#   kubectl -n ingress-connectivity-check create configmap cic-server-ca --from-file=ca.crt=tls.crt
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  namespace: ingress-connectivity-check
+  name: cic-server
+spec:
+  targetRefs:
+    - { group: "", kind: Service, name: cic-server, sectionName: https }
+  validation:
+    caCertificateRefs:
+      - { group: "", kind: ConfigMap, name: cic-server-ca }
+    hostname: cic-server
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TCPRoute
+metadata:
+  namespace: ingress-connectivity-check
+  name: cic-tcp
+spec:
+  parentRefs:
+    - { name: cic, sectionName: tcp }
+  rules:
+    - backendRefs:
+        - { name: cic-server, port: 9000 }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: UDPRoute
+metadata:
+  namespace: ingress-connectivity-check
+  name: cic-udp
+spec:
+  parentRefs:
+    - { name: cic, sectionName: udp }
+  rules:
+    - backendRefs:
+        - { name: cic-server, port: 9001 }

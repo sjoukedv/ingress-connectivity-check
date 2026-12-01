@@ -1,0 +1,100 @@
+# Example Ingress resources for ingress-nginx. Everything HTTP based runs on one
+# hostname on ports 80 and 443 and is routed by path:
+#
+#   http(s)://cic.example.com/                -> http  (8080)
+#   https://cic.example.com/backend-tls       -> https (8443, re-encrypted)
+#   grpcs://cic.example.com:443               -> grpc  (50051, path /grpc.health.v1.Health/...)
+#   ws(s)://cic.example.com/ws                -> ws    (8081)
+#
+# Client: ingress-connectivity-check -host cic.example.com
+#
+# Several Ingresses are needed because backend-protocol is set per Ingress.
+# ingress-nginx merges Ingresses with the same host into one server block.
+# Replace the hostname and the TLS secret (cic-tls) with your own.
+#
+# TCP / UDP cannot share an HTTP port. For ingress-nginx add them to the
+# tcp-services / udp-services ConfigMaps of the controller, and expose the
+# ports on the controller Service:
+#
+#   tcp-services: "9000": "ingress-connectivity-check/cic-server:9000"
+#   udp-services: "9001": "ingress-connectivity-check/cic-server:9001"
+#
+# To see which controller pod handled a request, the server reports the peer
+# IP (peer=) of every connection. When snippets are allowed you can also add
+#   nginx.ingress.kubernetes.io/configuration-snippet: |
+#     proxy_set_header X-Ingress-Pod $hostname;
+#     more_set_headers "X-Ingress-Pod: $hostname";
+# which shows up as ingress_pod= (request header seen by the server) and
+# hdr_x-ingress-pod= (response header seen by the client).
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  namespace: ingress-connectivity-check
+  name: cic-http
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "false"
+    # Allow long idle WebSocket connections.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [cic.example.com]
+      secretName: cic-tls
+  rules:
+    - host: cic.example.com
+      http:
+        paths:
+          - path: /ws
+            pathType: Prefix
+            backend:
+              service: { name: cic-server, port: { name: ws } }
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: cic-server, port: { name: http } }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  namespace: ingress-connectivity-check
+  name: cic-https-backend
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "false"
+    nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [cic.example.com]
+      secretName: cic-tls
+  rules:
+    - host: cic.example.com
+      http:
+        paths:
+          - path: /backend-tls
+            pathType: Prefix
+            backend:
+              service: { name: cic-server, port: { name: https } }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  namespace: ingress-connectivity-check
+  name: cic-grpc
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "false"
+    nginx.ingress.kubernetes.io/backend-protocol: GRPC
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [cic.example.com]
+      secretName: cic-tls
+  rules:
+    - host: cic.example.com
+      http:
+        paths:
+          - path: /grpc.health.v1.Health
+            pathType: Prefix
+            backend:
+              service: { name: cic-server, port: { name: grpc } }

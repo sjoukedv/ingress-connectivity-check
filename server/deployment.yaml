@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: ingress-connectivity-check
+  name: cic-server
+  labels:
+    app: cic-server
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: cic-server
+  template:
+    metadata:
+      labels:
+        app: cic-server
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          image: nginx:1.31-alpine
+          command: ["nginx", "-c", "/etc/nginx/cic/nginx.conf", "-g", "daemon off;"]
+          ports:
+            - { name: http, containerPort: 8080, protocol: TCP }
+            - { name: https, containerPort: 8443, protocol: TCP }
+            - { name: grpc, containerPort: 50051, protocol: TCP }
+            - { name: ws, containerPort: 8081, protocol: TCP }
+            - { name: tcp, containerPort: 9000, protocol: TCP }
+            - { name: udp, containerPort: 9001, protocol: UDP }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          lifecycle:
+            preStop:
+              # Keep serving while the pod is removed from the endpoints and the
+              # ingress controller / gateway picks up the change, then nginx
+              # shuts down gracefully (SIGQUIT, see worker_shutdown_timeout).
+              exec:
+                command: ["sleep", "5"]
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - { name: config, mountPath: /etc/nginx/cic, readOnly: true }
+            - { name: tls, mountPath: /etc/nginx/tls, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: config
+          configMap:
+            name: cic-server-config
+        - name: tls
+          secret:
+            secretName: cic-server-tls
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: ingress-connectivity-check
+  name: cic-server
+  labels:
+    app: cic-server
+spec:
+  selector:
+    app: cic-server
+  ports:
+    - { name: http, port: 8080, targetPort: http, protocol: TCP, appProtocol: http }
+    - { name: https, port: 8443, targetPort: https, protocol: TCP, appProtocol: https }
+    - { name: grpc, port: 50051, targetPort: grpc, protocol: TCP, appProtocol: kubernetes.io/h2c }
+    - { name: ws, port: 8081, targetPort: ws, protocol: TCP, appProtocol: kubernetes.io/ws }
+    - { name: tcp, port: 9000, targetPort: tcp, protocol: TCP }
+    - { name: udp, port: 9001, targetPort: udp, protocol: UDP }
